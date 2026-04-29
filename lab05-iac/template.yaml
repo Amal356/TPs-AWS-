@@ -1,0 +1,143 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: "Le Cafe full stack for LocalStack: IAM, S3, SQS, SNS"
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: development
+    AllowedValues:
+      - development
+      - staging
+      - production
+
+Resources:
+  LeCafeAssetsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "lecafe-assets-${EnvironmentName}"
+      VersioningConfiguration:
+        Status: Enabled
+
+  LeCafeWebsiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "lecafe-website-${EnvironmentName}"
+
+  LeCafeLogsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "lecafe-logs-${EnvironmentName}"
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireLogs
+            Status: Enabled
+            Prefix: app-logs/
+            ExpirationInDays: 30
+
+  LeCafeAppRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "lecafe-app-role-${EnvironmentName}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: LeCafeAppPermissions
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt LeCafeAssetsBucket.Arn
+                  - !Sub "${LeCafeAssetsBucket.Arn}/*"
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:GetQueueUrl
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt KitchenOrdersQueue.Arn
+
+  LeCafeAppInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "lecafe-app-profile-${EnvironmentName}"
+      Roles:
+        - !Ref LeCafeAppRole
+
+  KitchenOrdersDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "lecafe-kitchen-orders-dlq-${EnvironmentName}"
+
+  KitchenOrdersQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "lecafe-kitchen-orders-${EnvironmentName}"
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt KitchenOrdersDlq.Arn
+        maxReceiveCount: 3
+
+  InventoryUpdatesQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "lecafe-inventory-updates-${EnvironmentName}"
+
+  LoyaltyPointsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "lecafe-loyalty-points-${EnvironmentName}"
+
+  ManagerAlertsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "lecafe-manager-alerts-${EnvironmentName}"
+
+  OrdersTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "lecafe-orders-topic-${EnvironmentName}"
+
+  InventorySubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: sqs
+      TopicArn: !Ref OrdersTopic
+      Endpoint: !GetAtt InventoryUpdatesQueue.Arn
+
+  LoyaltySubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: sqs
+      TopicArn: !Ref OrdersTopic
+      Endpoint: !GetAtt LoyaltyPointsQueue.Arn
+
+  ManagerSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: sqs
+      TopicArn: !Ref OrdersTopic
+      Endpoint: !GetAtt ManagerAlertsQueue.Arn
+      FilterPolicy:
+        Priority:
+          - high
+
+Outputs:
+  AssetsBucketName:
+    Description: "Assets bucket"
+    Value: !Ref LeCafeAssetsBucket
+  KitchenQueueUrl:
+    Description: "Kitchen queue URL"
+    Value: !Ref KitchenOrdersQueue
+  OrdersTopicArn:
+    Description: "Orders SNS topic ARN"
+    Value: !Ref OrdersTopic
+  AppRoleArn:
+    Description: "App IAM role ARN"
+    Value: !GetAtt LeCafeAppRole.Arn
